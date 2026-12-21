@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Garvis for iPad</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef3f1;--ink:#10231f;--card:#fff;--go:#0b6e5f;--rec:#c4314b}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1c19;--ink:#e7f1ee;--card:#1a2b27;--go:#2a9d8a;--rec:#e0566d}}
+body{margin:0 auto;max-width:640px;padding:env(safe-area-inset-top) 20px 200px;background:var(--bg);color:var(--ink);font:18px/1.5 ui-rounded,system-ui,sans-serif}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--go);border-radius:10px;padding:10px;box-sizing:border-box}
+.row{display:flex;gap:8px;margin-bottom:8px}.row>*{flex:1;min-width:0}
+.me,.it{padding:12px 16px;border-radius:14px;margin:10px 0;white-space:pre-wrap}
+.me{margin-left:48px;border:1px solid var(--go)}.it{margin-right:48px;background:var(--card)}
+footer{position:fixed;inset:auto 0 0;text-align:center;padding:12px 12px calc(12px + env(safe-area-inset-bottom));background:var(--bg)}
+#mic{width:96px;height:96px;border-radius:50%;background:var(--go);color:#fff;border:0}
+#mic.on{background:var(--rec)}
+</style>
+</head>
+<body>
+<h1>Garvis</h1>
+<div class="row"><input id="key" type="password" placeholder="Paste your Groq API key" autocomplete="off"></div>
+<div class="row">
+<select id="mode" aria-label="Mode"><option value="chat">Chat</option><option value="tr">Translate</option></select>
+<select id="lang" aria-label="Translate into"><option>English</option><option>French</option><option>Spanish</option><option>Arabic</option><option>German</option><option>Chinese</option></select>
+</div>
+<div id="log" aria-live="polite"></div>
+<footer><button id="mic">Talk</button><div id="status">Tap Talk, speak, then tap Stop.</div></footer>
+<script>
+const $=id=>document.getElementById(id);
+let rec,chunks=[],history=[];
+try{$('key').value=localStorage.getItem('groq')||''}catch(e){}
+$('key').onchange=()=>{try{localStorage.setItem('groq',$('key').value.trim())}catch(e){}};
+
+function add(cls,text){const d=document.createElement('div');d.className=cls;d.textContent=text;$('log').append(d);scrollTo(0,document.body.scrollHeight)}
+
+async function api(path,body,json){
+  const headers={Authorization:'Bearer '+$('key').value.trim()};
+  if(json)headers['Content-Type']='application/json';
+  const r=await fetch('https://api.groq.com/openai/v1/'+path,{method:'POST',headers,body:json?JSON.stringify(body):body});
+  const d=await r.json();
+  if(!r.ok)throw new Error(d.error?.message||r.status);
+  return d;
+}
+
+async function send(type){
+  $('status').textContent='Thinking…';
+  try{
+    const f=new FormData();
+    f.append('file',new Blob(chunks,{type}),type.includes('mp4')?'a.mp4':'a.webm');
+    f.append('model','whisper-large-v3-turbo');
+    const said=(await api('audio/transcriptions',f)).text.trim();
+    if(!said){$('status').textContent='I heard nothing. Try again.';return}
+    add('me',said);
+    const tr=$('mode').value==='tr';
+    const system=tr?`Translate the user's words into ${$('lang').value}. Reply with the translation only.`:'You are Garvis, a voice assistant. Reply briefly, in the language the user speaks.';
+    const turn={role:'user',content:said};
+    const d=await api('chat/completions',{model:'openai/gpt-oss-20b',reasoning_effort:'low',include_reasoning:false,messages:[{role:'system',content:system},...(tr?[]:history.slice(-10)),turn]},true);
+    const reply=d.choices[0].message.content;
+    add('it',reply);
+    if(!tr)history.push(turn,{role:'assistant',content:reply});
+    const u=new SpeechSynthesisUtterance(reply);
+    if(tr)u.lang={English:'en-US',French:'fr-FR',Spanish:'es-ES',Arabic:'ar-SA',German:'de-DE',Chinese:'zh-CN'}[$('lang').value];
+    speechSynthesis.speak(u);
+    $('status').textContent='Tap Talk to go again.';
+  }catch(e){$('status').textContent='That didn’t work: '+e.message}
+}
+
+$('mic').onclick=async()=>{
+  if(rec?.state==='recording'){rec.stop();return}
+  if(!$('key').value.trim()){$('status').textContent='Paste your Groq API key first.';return}
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    chunks=[];
+    rec=new MediaRecorder(stream);
+    rec.ondataavailable=e=>chunks.push(e.data);
+    rec.onstop=()=>{stream.getTracks().forEach(t=>t.stop());$('mic').textContent='Talk';$('mic').className='';send(rec.mimeType)};
+    rec.start();
+    $('mic').textContent='Stop';$('mic').className='on';$('status').textContent='Listening…';
+  }catch(e){$('status').textContent='Allow microphone access in Safari, then try again.'}
+};
+</script>
+</body>
+</html>
